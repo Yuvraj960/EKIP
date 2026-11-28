@@ -16,9 +16,20 @@ from fastapi import FastAPI, HTTPException, status
 from app.api.schemas import (
     AnswerResponse,
     AskRequest,
+    CreateSessionRequest,
+    CreateSessionResponse,
     HealthResponse,
     IngestRequest,
     IngestResponse,
+    SessionListResponse,
+    SessionSummary,
+)
+from app.history.models import ChatMessageRecord
+from app.history.storage import (
+    create_session,
+    delete_session,
+    get_session_messages,
+    list_sessions,
 )
 from app.ingestion.run_ingest import run_ingestion_pipeline
 from app.services.orchestrator import handle_query
@@ -59,12 +70,105 @@ def ask(request: AskRequest) -> AnswerResponse:
     """Answer an engineering question using RAG retrieval and citations.
 
     Args:
-        request: AskRequest containing question text and optional top_k.
+        request: AskRequest containing question text, optional top_k, and session_id.
 
     Returns:
         AnswerResponse with synthesized answer, citations, and evidence status.
     """
-    return handle_query(request.question, top_k=request.top_k)
+    return handle_query(
+        request.question,
+        top_k=request.top_k,
+        session_id=request.session_id,
+    )
+
+
+@app.get(
+    "/sessions",
+    response_model=SessionListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List Chat Sessions",
+)
+def get_chat_sessions() -> SessionListResponse:
+    """Retrieve all saved conversational threads.
+
+    Returns:
+        SessionListResponse containing session summaries and total count.
+    """
+    records = list_sessions()
+    summaries = [
+        SessionSummary(
+            id=r.id,
+            title=r.title,
+            created_at=r.created_at,
+            updated_at=r.updated_at,
+            message_count=r.message_count,
+        )
+        for r in records
+    ]
+    return SessionListResponse(sessions=summaries, total=len(summaries))
+
+
+@app.post(
+    "/sessions",
+    response_model=CreateSessionResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create Chat Session",
+)
+def create_chat_session(payload: CreateSessionRequest) -> CreateSessionResponse:
+    """Initiate a new conversation thread.
+
+    Args:
+        payload: Optional session title.
+
+    Returns:
+        CreateSessionResponse with session_id and assigned title.
+    """
+    sid = create_session(title=payload.title)
+    return CreateSessionResponse(session_id=sid, title=payload.title or "New Conversation")
+
+
+@app.get(
+    "/sessions/{session_id}/messages",
+    response_model=list[ChatMessageRecord],
+    status_code=status.HTTP_200_OK,
+    summary="Get Session Messages",
+)
+def get_messages_for_session(session_id: str) -> list[ChatMessageRecord]:
+    """Retrieve dialogue turns for a specific chat session.
+
+    Args:
+        session_id: Unique session identifier.
+
+    Returns:
+        List of ChatMessageRecord objects.
+    """
+    return get_session_messages(session_id)
+
+
+@app.delete(
+    "/sessions/{session_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Delete Chat Session",
+)
+def remove_chat_session(session_id: str) -> dict[str, str]:
+    """Remove a conversational thread and its message records.
+
+    Args:
+        session_id: Unique session identifier.
+
+    Returns:
+        Status confirmation dictionary.
+
+    Raises:
+        HTTPException: If session is not found.
+    """
+    deleted = delete_session(session_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Session not found: '{session_id}'",
+        )
+    return {"status": "DELETED", "session_id": session_id}
 
 
 @app.post(
