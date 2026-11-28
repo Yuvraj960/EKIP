@@ -25,17 +25,32 @@ class QueryType(StrEnum):
 
 
 class Citation(BaseModel):
-    """Source reference pointing to an indexed document passage.
+    """Source reference pointing to an indexed document passage or visual artifact.
 
     Attributes:
         source: Filename of the source document (e.g. 'auth_guide.md').
         section: Nearest heading section in the document.
         passage_excerpt: Direct quote or excerpt from the evidence chunk.
+        image_path: Optional path to associated diagram or table crop on disk.
+        page_number: Optional source page number in document.
+        element_type: Optional visual element type (e.g. table, flowchart).
     """
 
     source: str = Field(description="Filename of the source document.")
     section: str = Field(description="Heading section where the passage appears.")
     passage_excerpt: str = Field(description="Short quote from the evidence passage.")
+    image_path: str | None = Field(
+        default=None,
+        description="Local path to visual diagram or table crop.",
+    )
+    page_number: int | None = Field(
+        default=None,
+        description="Source page number in document.",
+    )
+    element_type: str | None = Field(
+        default=None,
+        description="Type of visual element (e.g. table, flowchart, diagram).",
+    )
 
 
 class AnswerResponse(BaseModel):
@@ -83,10 +98,67 @@ class AskRequest(BaseModel):
     Attributes:
         question: User's question string.
         top_k: Number of chunks to retrieve for context.
+        session_id: Optional conversational session identifier.
     """
 
     question: str = Field(min_length=1, description="Question text.")
     top_k: int = Field(default=5, ge=1, le=20, description="Max chunks to retrieve.")
+    session_id: str | None = Field(
+        default=None,
+        description="Optional session identifier for conversational continuity.",
+    )
+
+
+class SessionSummary(BaseModel):
+    """Summary record for a conversational thread.
+
+    Attributes:
+        id: Unique session identifier.
+        title: Session display title.
+        created_at: ISO timestamp of creation.
+        updated_at: ISO timestamp of last update.
+        message_count: Total messages in the session.
+    """
+
+    id: str = Field(description="Unique session ID.")
+    title: str = Field(description="Session display title.")
+    created_at: str = Field(description="Creation timestamp.")
+    updated_at: str = Field(description="Last update timestamp.")
+    message_count: int = Field(default=0, description="Total messages count.")
+
+
+class SessionListResponse(BaseModel):
+    """List response containing active conversational sessions.
+
+    Attributes:
+        sessions: List of SessionSummary records.
+        total: Total number of sessions.
+    """
+
+    sessions: list[SessionSummary] = Field(description="List of conversational sessions.")
+    total: int = Field(description="Total count of sessions.")
+
+
+class CreateSessionRequest(BaseModel):
+    """Payload to initiate a new conversational session thread.
+
+    Attributes:
+        title: Optional custom display title for the session.
+    """
+
+    title: str | None = Field(default=None, description="Optional title for the session.")
+
+
+class CreateSessionResponse(BaseModel):
+    """Response returned upon creating a new conversational session.
+
+    Attributes:
+        session_id: Generated session identifier.
+        title: Assigned session title.
+    """
+
+    session_id: str = Field(description="Unique session identifier.")
+    title: str = Field(description="Session title.")
 
 
 class HealthResponse(BaseModel):
