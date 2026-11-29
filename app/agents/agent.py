@@ -12,6 +12,7 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
+    AIMessage,
     BaseMessage,
     HumanMessage,
     SystemMessage,
@@ -37,6 +38,7 @@ from app.core.tracing import (
     add_trace_tags,
     set_trace_name,
 )
+from app.history.models import ChatMessageRecord
 from app.mcp.client import get_mcp_tools
 
 AGENT_SYSTEM_PROMPT: str = (
@@ -189,6 +191,7 @@ def run_agent(
     query: str,
     llm: BaseChatModel | None = None,
     tools: list[BaseTool] | None = None,
+    history: list[ChatMessageRecord] | None = None,
 ) -> str:
     """Run the bounded agent for an action request with tool allowlist checks.
 
@@ -196,6 +199,7 @@ def run_agent(
         query: User action request string.
         llm: Optional BaseChatModel instance.
         tools: Optional list of BaseTool objects. Defaults to get_agent_tools().
+        history: Optional list of recent dialogue turn records.
 
     Returns:
         Draft response text produced by the agent.
@@ -207,19 +211,16 @@ def run_agent(
     active_tools = tools if tools is not None else get_agent_tools()
     tool_map = {t.name: t for t in active_tools}
 
-    add_trace_metadata(
-        {
-            "tools_count": len(active_tools),
-            "tool_names": list(tool_map.keys()),
-        }
-    )
+    add_trace_metadata({"tools_count": len(active_tools), "tool_names": list(tool_map.keys())})
 
     model = llm if llm is not None else get_rag_llm()
     model_with_tools = model.bind_tools(active_tools)
 
-    messages: list[BaseMessage] = [
-        SystemMessage(content=AGENT_SYSTEM_PROMPT),
-        HumanMessage(content=clean_query),
-    ]
+    messages: list[BaseMessage] = [SystemMessage(content=AGENT_SYSTEM_PROMPT)]
+    if history:
+        for msg in history:
+            msg_cls = HumanMessage if msg.role == "user" else AIMessage
+            messages.append(msg_cls(content=msg.content))
+    messages.append(HumanMessage(content=clean_query))
 
     return _run_agent_loop(messages, model_with_tools, tool_map)
