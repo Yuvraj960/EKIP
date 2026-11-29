@@ -11,11 +11,12 @@ Usage:
 from typing import Any
 
 from langchain_community.vectorstores import Chroma
+from langchain_core.documents import Document
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
 from langsmith import traceable
 
-from app.api.schemas import AnswerResponse, EvidenceStatus
+from app.api.schemas import AnswerResponse, Citation, EvidenceStatus
 from app.core.llm import get_chat_llm
 from app.core.tracing import (
     META_CITATIONS_COUNT,
@@ -29,6 +30,8 @@ from app.core.tracing import (
     add_trace_metadata,
     add_trace_tags,
 )
+from app.history.models import ChatMessageRecord
+from app.history.storage import format_history_for_llm
 from app.retrieval.context import extract_citations, format_context
 from app.retrieval.retriever import retrieve_chunks
 
@@ -53,6 +56,16 @@ RAG_USER_PROMPT: str = (
     "Question: {question}"
 )
 
+RAG_CONVERSATIONAL_USER_PROMPT: str = (
+    "Recent Conversation History:\n"
+    "{chat_history}\n\n"
+    "Documentation Evidence:\n"
+    "---\n"
+    "{context}\n"
+    "---\n\n"
+    "Question: {question}"
+)
+
 INSUFFICIENT_ANSWER_FALLBACK: str = (
     "I do not have enough information in the indexed engineering documents "
     "to answer this question."
@@ -68,19 +81,21 @@ def get_rag_llm() -> BaseChatModel:
     return get_chat_llm(temperature=0.0)
 
 
-def _build_rag_chain(model: BaseChatModel):
+def _build_rag_chain(model: BaseChatModel, has_history: bool = False):
     """Build LCEL prompt and structured output runnable chain.
 
     Args:
         model: Configured BaseChatModel instance.
+        has_history: Whether to use conversational prompt template.
 
     Returns:
-        Runnable chain accepting {'context': str, 'question': str}.
+        Runnable chain accepting inputs.
     """
+    user_prompt = RAG_CONVERSATIONAL_USER_PROMPT if has_history else RAG_USER_PROMPT
     prompt = ChatPromptTemplate.from_messages(
         [
             ("system", RAG_SYSTEM_PROMPT),
-            ("human", RAG_USER_PROMPT),
+            ("human", user_prompt),
         ]
     )
     return prompt | model.with_structured_output(AnswerResponse)
@@ -92,18 +107,53 @@ def _build_rag_chain(model: BaseChatModel):
     tags=[TAG_EKIP, TAG_RAG, "synthesis"],
     metadata={META_MODULE: "app.chains.answer", "step": "2.3_synthesis"},
 )
-def _invoke_rag_llm(chain: Any, context_str: str, clean_query: str) -> Any:
+def _invoke_rag_llm(
+    chain: Any,
+    context_str: str,
+    clean_query: str,
+    chat_history: str = "",
+) -> Any:
     """Invoke the structured RAG chain with traceable LLM span.
 
     Args:
         chain: Runnable LCEL pipeline.
         context_str: Formatted context evidence text.
         clean_query: Sanitized user query string.
+        chat_history: Optional formatted dialogue context.
 
     Returns:
         Raw output from the model runnable.
     """
-    return chain.invoke({"context": context_str, "question": clean_query})
+    payload = {"context": context_str, "question": clean_query}
+    if chat_history:
+        payload["chat_history"] = chat_history
+    return chain.invoke(payload)
+
+
+def _enrich_citations(
+    citations: list[Citation],
+    chunks: list[Document],
+) -> list[Citation]:
+    """Map visual metadata (image_path, page, element_type) from chunks to citations.
+
+    Args:
+        citations: List of Citation models to enrich.
+        chunks: Retrieved context chunks with metadata.
+
+    Returns:
+        List of enriched Citation models.
+    """
+    chunk_map = {
+        (c.metadata.get("source"), c.metadata.get("section")): c.metadata
+        for c in chunks
+    }
+    for cit in citations:
+        meta = chunk_map.get((cit.source, cit.section))
+        if meta:
+            cit.image_path = cit.image_path or meta.get("image_path")
+            cit.page_number = cit.page_number or meta.get("page_number")
+            cit.element_type = cit.element_type or meta.get("element_type")
+    return citations
 
 
 @traceable(
@@ -118,8 +168,10 @@ def answer_question(
     min_score: float | None = None,
     llm: BaseChatModel | None = None,
     store: Chroma | None = None,
+    history: list[ChatMessageRecord] | None = None,
+    retrieval_query: str | None = None,
 ) -> AnswerResponse:
-    """Answer a user query using indexed document evidence.
+    """Answer a user query using indexed document evidence and optional chat history.
 
     Args:
         query: User's question text.
@@ -127,6 +179,8 @@ def answer_question(
         min_score: Optional similarity threshold. Defaults to config.
         llm: Optional chat model override. Defaults to configured model.
         store: Optional vector store override. Defaults to configured Chroma store.
+        history: Optional list of recent dialogue turn records.
+        retrieval_query: Optional condensed search query for document retrieval.
 
     Returns:
         Validated AnswerResponse with answer, citations, and evidence status.
@@ -140,7 +194,8 @@ def answer_question(
             confidence_note="Empty question provided.",
         )
 
-    chunks = retrieve_chunks(clean_query, top_k=top_k, min_score=min_score, store=store)
+    search_query = retrieval_query.strip() if retrieval_query else clean_query
+    chunks = retrieve_chunks(search_query, top_k=top_k, min_score=min_score, store=store)
     if not chunks:
         return AnswerResponse(
             answer=INSUFFICIENT_ANSWER_FALLBACK,
@@ -151,9 +206,10 @@ def answer_question(
 
     context_str = format_context(chunks)
     model = llm if llm is not None else get_rag_llm()
-    chain = _build_rag_chain(model)
+    history_str = format_history_for_llm(history) if history else ""
+    chain = _build_rag_chain(model, has_history=bool(history_str.strip()))
 
-    raw_response = _invoke_rag_llm(chain, context_str, clean_query)
+    raw_response = _invoke_rag_llm(chain, context_str, clean_query, chat_history=history_str)
     response = (
         raw_response
         if isinstance(raw_response, AnswerResponse)
@@ -162,6 +218,8 @@ def answer_question(
 
     if not response.citations and response.evidence_status != EvidenceStatus.INSUFFICIENT:
         response.citations = extract_citations(chunks)
+    elif response.citations:
+        response.citations = _enrich_citations(response.citations, chunks)
 
     add_trace_tags([f"evidence:{response.evidence_status.value}"])
     add_trace_metadata(
