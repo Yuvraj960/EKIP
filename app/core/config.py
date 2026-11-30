@@ -75,6 +75,14 @@ class Settings(BaseSettings):
         api_port: Port number for FastAPI server.
         log_level: Logging severity level (e.g. INFO, DEBUG).
         uploaded_docs_dir: Local directory for unpacked uploaded documents.
+        vision_engine: Engine type for visual element processing (HOSTED or LOCAL).
+        vision_model: Model identifier for vision analysis (diagrams, tables).
+        enable_multimodal: Whether to extract and index visual elements.
+        min_image_dimension: Minimum pixel width/height to filter out small icons.
+        chat_history_dir: Local directory where SQLite chat database is stored.
+        chat_history_db_filename: Filename for the SQLite conversation database.
+        chat_history_max_turns: Maximum recent conversation turns provided for context.
+        enable_query_rewriter: Whether to condense follow-up queries for retrieval.
     """
 
     model_config = SettingsConfigDict(
@@ -108,6 +116,14 @@ class Settings(BaseSettings):
     api_port: int = 8000
     log_level: str = "INFO"
     uploaded_docs_dir: str = "./data/uploaded_docs"
+    vision_engine: EngineType = EngineType.HOSTED
+    vision_model: str = "gemini-3.1-flash-lite"
+    enable_multimodal: bool = True
+    min_image_dimension: int = 100
+    chat_history_dir: str = "./data/chat_history"
+    chat_history_db_filename: str = "conversations.db"
+    chat_history_max_turns: int = 5
+    enable_query_rewriter: bool = True
 
     @model_validator(mode="before")
     @classmethod
@@ -137,6 +153,12 @@ class Settings(BaseSettings):
 
         data["inference_engine"] = _resolve_engine(data, "inference_engine")
         data["embedding_engine"] = _resolve_engine(data, "embedding_engine")
+
+        vision_eng = data.get("vision_engine") or data.get("inference_engine")
+        data["vision_engine"] = _resolve_engine({"vision_engine": vision_eng}, "vision_engine")
+
+        v_model = _resolve_model(data, "vision_model", "vision_model", "gemini-3.1-flash-lite")
+        data["vision_model"] = v_model
 
         return data
 

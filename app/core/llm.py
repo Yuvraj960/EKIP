@@ -42,3 +42,31 @@ def get_chat_llm(
         google_api_key=settings.gemini_api_key,  # type: ignore[call-arg]
         temperature=temperature,
     )
+
+
+def get_vision_llm(
+    model: str | None = None,
+    temperature: float = 0.0,
+) -> BaseChatModel:
+    """Return a configured vision model instance based on active vision engine.
+
+    Args:
+        model: Optional model name override. Defaults to settings.vision_model.
+        temperature: Sampling temperature for generation. Defaults to 0.0.
+
+    Returns:
+        Configured BaseChatModel instance with vision capabilities.
+    """
+    resolved_model = model if model is not None else settings.vision_model
+    if settings.vision_engine == EngineType.LOCAL:
+        return ChatOllama(
+            model=resolved_model,
+            base_url=settings.ollama_or_any_local_endpoint,
+            temperature=temperature,
+        )
+
+    return ChatGoogleGenerativeAI(
+        model=resolved_model,
+        google_api_key=settings.gemini_api_key,  # type: ignore[call-arg]
+        temperature=temperature,
+    )
