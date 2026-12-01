@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
+from app.history.storage import clear_all_chat_history
 
 MANIFEST_FILENAME: str = "manifest.json"
 CHROMA_SQLITE_FILE: str = "chroma.sqlite3"
@@ -193,6 +194,8 @@ def clear_all_indexed_data(
     if docs_root.exists():
         shutil.rmtree(docs_root, ignore_errors=True)
     docs_root.mkdir(parents=True, exist_ok=True)
+
+    clear_all_chat_history()
 
 
 def delete_archive_data(
