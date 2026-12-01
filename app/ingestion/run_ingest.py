@@ -10,8 +10,10 @@ Usage:
 import sys
 from pathlib import Path
 
+from langchain_core.documents import Document
 from langsmith import traceable
 
+from app.core.config import settings
 from app.core.tracing import (
     META_CHUNKS_COUNT,
     META_LAYER,
@@ -25,6 +27,26 @@ from app.core.tracing import (
 from app.ingestion.chunker import chunk_documents
 from app.ingestion.indexer import get_vector_store, index_documents
 from app.ingestion.loaders import load_documents
+from app.multimodal.pipeline import process_folder_visual_elements
+
+
+def _collect_multimodal_chunks(
+    folder_path: Path,
+    archive_name: str | None,
+) -> list[Document]:
+    """Extract and describe visual elements from documents if enabled.
+
+    Args:
+        folder_path: Source documents directory.
+        archive_name: User-facing archive name.
+
+    Returns:
+        List of generated visual chunks.
+    """
+    if not settings.enable_multimodal:
+        return []
+    images_dir = folder_path / "images"
+    return process_folder_visual_elements(folder_path, images_dir, archive_name)
 
 
 @traceable(
@@ -57,20 +79,22 @@ def run_ingestion_pipeline(
         raise NotADirectoryError(f"Directory not found: {folder_path}")
 
     docs = load_documents(folder_path)
-    if not docs:
+    visual_chunks = _collect_multimodal_chunks(folder_path, archive_name)
+    if not docs and not visual_chunks:
         return 0, 0
 
-    chunks = chunk_documents(docs)
+    chunks = chunk_documents(docs) if docs else []
     if archive_name:
         for chunk in chunks:
             chunk.metadata["archive_name"] = archive_name
 
+    all_chunks = chunks + visual_chunks
     store = (
         get_vector_store(persist_dir=persist_dir, collection_name=collection_name)
         if (persist_dir or collection_name)
         else None
     )
-    indexed_count = index_documents(chunks, store=store)
+    indexed_count = index_documents(all_chunks, store=store)
 
     add_trace_tags([f"docs:{len(docs)}", f"chunks:{indexed_count}"])
     add_trace_metadata(
@@ -79,6 +103,7 @@ def run_ingestion_pipeline(
             META_CHUNKS_COUNT: indexed_count,
             "folder": str(folder_path),
             "archive": archive_name or "",
+            "visual_chunks": len(visual_chunks),
         }
     )
     return len(docs), indexed_count
