@@ -1,5 +1,9 @@
 # System Architecture — Engineering Knowledge Intelligence Platform (EKIP)
 
+> This document details the architectural topology, data flow, component decoupling, and security boundaries of EKIP.
+
+---
+
 ## 1. Architectural Overview
 
 EKIP is architected around strict separation between **grounded retrieval (RAG)** and **bounded operational agency (MCP)**.

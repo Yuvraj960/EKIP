@@ -1,5 +1,9 @@
 # Document Ingestion & Multi-Archive Storage Guide
 
+> This guide details multi-format parsing, heading-aware chunking, partitioned sub-database architecture, and database reset mechanisms.
+
+---
+
 ## 1. Supported Document Formats
 
 Engineering documentation comes in many shapes. EKIP natively parses **10 industry-standard formats**:

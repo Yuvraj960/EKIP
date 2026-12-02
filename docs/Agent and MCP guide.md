@@ -1,5 +1,9 @@
 # Bounded Agent & Model Context Protocol (MCP) Guide
 
+> This guide explains the security boundaries, bounded reasoning loop, tool allowlisting, and decoupled MCP stdio architecture in EKIP.
+
+---
+
 ## 1. The Bounded Agent Philosophy
 
 Traditional autonomous agents are prone to hallucinated tool invocations, runaway API token consumption, and prompt-injection jailbreaks.
@@ -63,7 +67,7 @@ EKIP decouples tool execution from the application core using the **Model Contex
 │    (FastAPI / Streamlit)        │                 │      (mcp_server/server.py)     │
 │                                 │   stdio JSON-RPC│                                 │
 │  ┌───────────────────────────┐  │   Transport     │  ┌───────────────────────────┐  │
-│  │     MCP Client Bridge     │◀─┼─────────────────┼─▶│       MCP Server          │  │
+│  │     MCP Client Bridge     │◀─┼────────────────┼─▶│       MCP Server          │  │
 │  │    (app/mcp/client.py)    │  │                 │  │   Tool: search_runbook    │  │
 │  └───────────────────────────┘  │                 │  └───────────────────────────┘  │
 └─────────────────────────────────┘                 └─────────────────────────────────┘

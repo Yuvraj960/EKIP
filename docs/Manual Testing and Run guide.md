@@ -1,5 +1,9 @@
 # EKIP — Comprehensive Run & Manual Testing Guide
 
+> This guide provides step-by-step instructions to run the application, configure **LangSmith tracing**, and manually test every core feature (small and large) across all layers of the system.
+
+---
+
 ## Table of Contents
 
 1. [Environment Setup & Configuration](#1-environment-setup--configuration)

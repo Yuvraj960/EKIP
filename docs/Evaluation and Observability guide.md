@@ -1,5 +1,8 @@
 # Evaluation & Observability Guide
 
+> This guide details LangSmith custom instrumentation, deep tracing taxonomy, and running the 24-case offline evaluation benchmark suite.
+
+---
 
 ## 1. Observability with LangSmith
 
@@ -68,7 +71,7 @@ uv run python -m app.eval.run_eval
 Every benchmark execution generates a permanent JSON artifact in `data/evals/results_TIMESTAMP.json`:
 ```json
 {
-  "timestamp": "2026-11-20T20:14:12Z",
+  "timestamp": "2026-11-30T20:14:12Z",
   "total_cases": 24,
   "passed_cases": 23,
   "overall_pass_rate": 95.83,

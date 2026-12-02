@@ -1,5 +1,9 @@
 # Dual-Engine Architecture & Local Ollama Setup Guide
 
+> This guide details configuring EKIP's dual-engine system to run 100% locally or in hybrid execution mode.
+
+---
+
 ## 1. Dual-Engine Architecture
 
 EKIP decouples the text generation engine from the vector embedding engine. Both can be independently configured as either **HOSTED** (Google Gemini) or **LOCAL** (Ollama / Local OpenAI endpoint).
