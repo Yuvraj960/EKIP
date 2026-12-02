@@ -8,12 +8,16 @@ Usage:
     response = handle_query("Where is OAuth documented?")
 """
 
+from typing import Any
+
 from langsmith import traceable
 
 from app.agents.agent import run_agent
 from app.api.schemas import AnswerResponse, EvidenceStatus, QueryType
 from app.chains.answer import answer_question
 from app.chains.classify import classify_query
+from app.chains.condense import condense_query
+from app.core.config import settings
 from app.core.tracing import (
     META_CITATIONS_COUNT,
     META_EVIDENCE_STATUS,
@@ -27,6 +31,8 @@ from app.core.tracing import (
     add_trace_tags,
     set_trace_name,
 )
+from app.history.models import ChatMessageRecord
+from app.history.storage import add_chat_message, get_session_messages
 from app.retrieval.context import extract_citations
 from app.retrieval.retriever import retrieve_chunks
 
@@ -54,17 +60,22 @@ REFUSAL_PHRASES: tuple[str, ...] = (
 def _handle_action_request(
     clean_query: str,
     top_k: int | None = None,
+    history: list[ChatMessageRecord] | None = None,
+    retrieval_query: str | None = None,
 ) -> AnswerResponse:
     """Execute bounded agent action with pre-flight relevance check and evidence grading.
 
     Args:
         clean_query: Cleaned user action request query.
         top_k: Optional chunk count limit.
+        history: Optional list of recent dialogue turn records.
+        retrieval_query: Optional condensed search query for runbook retrieval.
 
     Returns:
         AnswerResponse with agent output, citations, and validated evidence status.
     """
-    supporting_chunks = retrieve_chunks(clean_query, top_k=top_k or 3)
+    search_query = retrieval_query or clean_query
+    supporting_chunks = retrieve_chunks(search_query, top_k=top_k or 3)
     if not supporting_chunks:
         return AnswerResponse(
             answer=NO_ACTION_EVIDENCE_ANSWER,
@@ -73,7 +84,7 @@ def _handle_action_request(
             confidence_note=NO_ACTION_EVIDENCE_NOTE,
         )
 
-    agent_output = run_agent(clean_query)
+    agent_output = run_agent(clean_query, history=history) if history else run_agent(clean_query)
     output_lower = agent_output.lower()
     is_missing = any(phrase in output_lower for phrase in REFUSAL_PHRASES)
 
@@ -94,6 +105,30 @@ def _handle_action_request(
     )
 
 
+def _persist_session_turn(
+    session_id: str,
+    user_query: str,
+    response: AnswerResponse,
+) -> None:
+    """Save user question and assistant answer record into SQLite chat database.
+
+    Args:
+        session_id: Active session identifier.
+        user_query: Sanitized user query text.
+        response: Synthesized AnswerResponse payload.
+    """
+    add_chat_message(session_id, role="user", content=user_query)
+    cit_payloads = [c.model_dump() for c in response.citations]
+    add_chat_message(
+        session_id,
+        role="assistant",
+        content=response.answer,
+        evidence_status=response.evidence_status.value,
+        citations=cit_payloads,
+        confidence_note=response.confidence_note,
+    )
+
+
 @traceable(
     name="EKIP Query Execution",
     run_type=RUN_TYPE_CHAIN,
@@ -103,34 +138,50 @@ def _handle_action_request(
 def handle_query(
     query: str,
     top_k: int | None = None,
+    session_id: str | None = None,
 ) -> AnswerResponse:
     """Route a user query to RAG answer generation or the bounded agent.
 
     Args:
         query: User's question or command string.
         top_k: Optional maximum count of chunks to retrieve for context.
+        session_id: Optional persistent chat session identifier.
 
     Returns:
         AnswerResponse with synthesized answer, citations, and evidence status.
     """
     clean_query = query.strip()
     set_trace_name(f"EKIP Query: {clean_query[:45]}")
-    add_trace_metadata({"user_query": clean_query})
+    add_trace_metadata({"user_query": clean_query, "session_id": session_id or "none"})
 
-    query_type = classify_query(clean_query)
+    history: list[ChatMessageRecord] = []
+    if session_id:
+        history = get_session_messages(session_id, limit=settings.chat_history_max_turns * 2)
+
+    search_query = condense_query(clean_query, history) if history else clean_query
+    query_type = classify_query(search_query)
     add_trace_tags([f"query_type:{query_type.value}"])
     add_trace_metadata({META_QUERY_TYPE: query_type.value})
 
-    if query_type == QueryType.ACTION_REQUEST:
-        response = _handle_action_request(clean_query, top_k=top_k)
-    else:
-        response = answer_question(clean_query, top_k=top_k)
+    kwargs: dict[str, Any] = {"top_k": top_k}
+    if history:
+        kwargs["history"] = history
+    if search_query != clean_query:
+        kwargs["retrieval_query"] = search_query
 
-    add_trace_tags([f"evidence:{response.evidence_status.value}"])
+    if query_type == QueryType.ACTION_REQUEST:
+        resp = _handle_action_request(clean_query, **kwargs)
+    else:
+        resp = answer_question(clean_query, **kwargs)
+
+    if session_id:
+        _persist_session_turn(session_id, clean_query, resp)
+
+    add_trace_tags([f"evidence:{resp.evidence_status.value}"])
     add_trace_metadata(
         {
-            META_EVIDENCE_STATUS: response.evidence_status.value,
-            META_CITATIONS_COUNT: len(response.citations),
+            META_EVIDENCE_STATUS: resp.evidence_status.value,
+            META_CITATIONS_COUNT: len(resp.citations),
         }
     )
-    return response
+    return resp
