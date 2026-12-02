@@ -60,6 +60,11 @@ def format_context(
         body = chunk.page_content.strip()
 
         block = f"[{idx}] SOURCE: {source} | SECTION: {section}\n{body}"
+        if chunk.metadata.get("is_visual"):
+            el_type = chunk.metadata.get("element_type", "visual")
+            page = chunk.metadata.get("page_number", 1)
+            tag = f"[{el_type.upper()} p.{page}]"
+            block = f"[{idx}] SOURCE: {source} | SECTION: {section} | {tag}\n{body}"
         block_length = len(block) + 2  # account for newline separation
 
         if current_length + block_length > max_length:
@@ -115,6 +120,9 @@ def extract_citations(
                 source=source,
                 section=section,
                 passage_excerpt=excerpt,
+                image_path=chunk.metadata.get("image_path"),
+                page_number=chunk.metadata.get("page_number"),
+                element_type=chunk.metadata.get("element_type"),
             )
         )
 
