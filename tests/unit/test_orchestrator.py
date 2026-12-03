@@ -1,8 +1,10 @@
 """tests.unit.test_orchestrator — Unit tests for app.services.orchestrator."""
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from app.api.schemas import AnswerResponse, Citation, EvidenceStatus, QueryType
+from app.history.storage import create_session, get_session_messages
 from app.services.orchestrator import handle_query
 
 
@@ -70,3 +72,32 @@ def test_handle_query_action_request_agent_refusal_marks_insufficient() -> None:
         assert result.evidence_status == EvidenceStatus.INSUFFICIENT
         assert result.citations == []
         assert "I apologize" in result.answer
+
+
+def test_handle_query_persists_session_turns(tmp_path: Path) -> None:
+    """Verify handle_query records both user prompt and assistant response to session."""
+    db_file = tmp_path / "convos.db"
+    sid = create_session(title="Auth Thread", db_path=db_file)
+
+    dummy_response = AnswerResponse(
+        answer="OAuth uses bearer tokens.",
+        citations=[Citation(source="auth.md", section="Tokens", passage_excerpt="Bearer tokens")],
+        evidence_status=EvidenceStatus.SUFFICIENT,
+    )
+
+    with (
+        patch("app.history.storage.get_db_path", return_value=db_file),
+        patch("app.services.orchestrator.classify_query", return_value=QueryType.KNOWLEDGE_QUERY),
+        patch("app.services.orchestrator.answer_question", return_value=dummy_response),
+    ):
+        result = handle_query("How does OAuth work?", session_id=sid)
+        assert result.answer == "OAuth uses bearer tokens."
+
+    messages = get_session_messages(sid, db_path=db_file)
+    assert len(messages) == 2
+    assert messages[0].role == "user"
+    assert messages[0].content == "How does OAuth work?"
+    assert messages[1].role == "assistant"
+    assert messages[1].content == "OAuth uses bearer tokens."
+    assert messages[1].evidence_status == "SUFFICIENT"
+    assert len(messages[1].citations) == 1

@@ -70,3 +70,24 @@ def test_ingest_endpoint_folder_not_found(tmp_path: Path) -> None:
     response = client.post("/ingest", json={"folder_path": str(fake_folder)})
     assert response.status_code == 404
     assert "Directory not found" in response.json()["detail"]
+
+
+def test_session_lifecycle_endpoints() -> None:
+    """Verify creating, listing, fetching, and deleting sessions via REST API."""
+    create_resp = client.post("/sessions", json={"title": "API Test Session"})
+    assert create_resp.status_code == 201
+    sid = create_resp.json()["session_id"]
+    assert sid.startswith("sess_")
+
+    list_resp = client.get("/sessions")
+    assert list_resp.status_code == 200
+    sessions = list_resp.json()["sessions"]
+    assert any(s["id"] == sid for s in sessions)
+
+    msgs_resp = client.get(f"/sessions/{sid}/messages")
+    assert msgs_resp.status_code == 200
+    assert isinstance(msgs_resp.json(), list)
+
+    del_resp = client.delete(f"/sessions/{sid}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["status"] == "DELETED"
