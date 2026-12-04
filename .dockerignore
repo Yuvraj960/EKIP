@@ -1,0 +1,43 @@
+# ==============================================================================
+# .dockerignore — Build context exclusion rules for EKIP
+# ==============================================================================
+
+# Git and CI/CD
+.git
+.gitignore
+.github
+
+# Virtual Environments
+.venv
+venv
+env
+
+# Python bytecode and caches
+__pycache__
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+
+# Agent transcripts, scratchpads, and IDEs
+.gemini
+.agents
+.vscode
+.idea
+*.log
+
+# Sensitive environment secrets
+.env
+.env.*
+!.env.example
+
+# Local data directories (mount these via Docker volumes instead)
+data/chroma_db
+data/uploaded_docs
+data/chat_history
+*.zip
+*.tar.gz
