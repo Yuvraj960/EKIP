@@ -1,9 +1,4 @@
-# docs/mindmap.md — EKIP Full Project Mindmap
-
-> **Purpose**: This file is the single source of truth for the entire project.
-> This should be at the start of every scrum to get full context about project development.
-> Update this file whenever a module's role, interface, or dependencies change significantly.
-
+# EKIP Full Project Mindmap
 
 ## 1. Project Identity
 
@@ -36,7 +31,7 @@ Tech Stack
 ├── Language: Python 3.11+
 ├── Package manager: uv (fallback: pip)
 │
-├── AI / LLM & Embeddings (Dual Engine — DEC-021)
+├── AI / LLM & Embeddings (Dual Engine)
 │   ├── Hosted Engine: Google Gemini (gemini-3.1-flash-lite, models/gemini-embedding-001)
 │   ├── Local Engine: Ollama / Local Endpoint (llama3.2:3b, nomic-embed-text for 4GB VRAM)
 │   ├── Orchestration: LangChain + LCEL (Runnables)
@@ -49,6 +44,12 @@ Tech Stack
 ├── API + UI
 │   ├── REST API: FastAPI + Uvicorn
 │   └── Chat UI: Streamlit
+│
+├── Deployment & Containerization
+│   ├── Container engine: Docker (python:3.12-slim-bookworm + astral-sh/uv)
+│   ├── Orchestration: Docker Compose (ekip-ui, ekip-api services)
+│   ├── Networking: host.docker.internal:host-gateway (Host Ollama access)
+│   └── Persistence: Named volume ekip_data -> /app/data
 │
 ├── Agent + Tools
 │   ├── Agent framework: LangChain agent
@@ -63,7 +64,126 @@ Tech Stack
 
 ---
 
-## 3. Data Flow — How a Query Travels Through the System
+## 3. Repository Layout
+
+```
+ekip/ (project root)
+│
+├── app/                        [Main application package]
+│   ├── __init__.py
+│   ├── api/                    [FastAPI: routes, request/response schemas]
+│   │   ├── __init__.py
+│   │   ├── routes.py           - API endpoint definitions
+│   │   └── schemas.py          - Pydantic models for API I/O
+│   │
+│   ├── core/                   [Infrastructure: config, logging, errors, permissions, llm, tracing]
+│   │   ├── __init__.py
+│   │   ├── config.py           - Settings loaded from .env via pydantic-settings
+│   │   ├── llm.py              - Centralized LLM factory
+│   │   ├── tracing.py          - Centralized LangSmith custom tracing & helpers
+│   │   ├── logging.py          - Structured logging setup
+│   │   ├── errors.py           - Custom exception classes
+│   │   └── permissions.py      - Tool allowlist and permission checks
+│   │
+│   ├── ingestion/              [Document processing pipeline]
+│   │   ├── __init__.py
+│   │   ├── loaders.py          - Multi-format document loaders (.md, .pdf, .docx, .csv, .tsv, .html, .txt, .json, .yaml, .rst)
+│   │   ├── chunker.py          - Split documents into chunks with metadata
+│   │   ├── indexer.py          - Embed chunks and store in ChromaDB
+│   │   ├── run_ingest.py       - CLI entry point for folder ingestion
+│   │   └── zip_handler.py      - Safe zip archive extraction & auto-ingestion
+│   │
+│   ├── multimodal/             [Multimodal RAG visual subsystem]
+│   │   ├── __init__.py
+│   │   ├── models.py           - ElementType enum and ExtractedVisualElement model
+│   │   ├── extractor.py        - PyMuPDF vector/raster extractor & format dispatchers
+│   │   ├── describer.py        - VLM descriptor (Gemini / Qwen-VL) with disk caching
+│   │   └── pipeline.py         - End-to-end visual scanner & LangChain chunk generator
+│   │
+│   ├── history/                [Conversational memory & session persistence]
+│   │   ├── __init__.py
+│   │   ├── models.py           - ChatMessageRecord and ChatSessionRecord models
+│   │   └── storage.py          - SQLite conversations database repository (data/chat_history/)
+│   │
+│   ├── retrieval/              [Fetch relevant chunks for a query]
+│   │   ├── __init__.py
+│   │   ├── retriever.py        - Query ChromaDB, return ranked chunks
+│   │   └── context.py          - Format chunks into context string with citations
+│   │
+│   ├── chains/                 [LCEL pipelines]
+│   │   ├── __init__.py
+│   │   ├── classify.py         - Classify query as KNOWLEDGE or ACTION
+│   │   └── answer.py           - RAG answer chain: retrieve → format → generate → validate
+│   │
+│   ├── agents/                 [Bounded agent]
+│   │   ├── __init__.py
+│   │   ├── agent.py            - Agent loop with allowlist enforcement
+│   │   └── tools.py            - Tool implementations (search, draft checklist)
+│   │
+│   ├── mcp/                    [MCP client]
+│   │   ├── __init__.py
+│   │   └── client.py           - Connect to MCP server, discover tools, adapt for agent
+│   │
+│   ├── services/               [Orchestration — ties everything together]
+│   │   ├── __init__.py
+│   │   └── orchestrator.py     - Route requests: classifier → RAG or Agent
+│   │
+│   ├── cli.py                  - Unified CLI dispatcher (ekip start, api, ingest)
+│   └── __init__.py
+│
+├── mcp_server/                 [Standalone MCP server]
+│   ├── __init__.py
+│   └── server.py               - Exposes knowledge search as an MCP tool
+│
+├── data/
+│   ├── sample_docs/            - Demo corpus: .md/.pdf engineering docs
+│   └── evals/                  - Evaluation Q&A pairs
+│       └── eval_set.json       - {question, expected_answer, source}
+│
+├── tests/
+│   ├── unit/                   - Fast isolated tests (mock LLM/DB)
+│   │   ├── __init__.py
+│   │   ├── test_chunker.py
+│   │   ├── test_loaders.py
+│   │   ├── test_classify.py
+│   │   ├── test_permissions.py
+│   │   └── test_schemas.py
+│   └── integration/            - Tests with real components (use sparingly)
+│       └── __init__.py
+│
+├── docs/
+│   ├── mindmap.md            
+│   ├── architecture.md        - Architecture diagrams
+│   ├── docker_guide.md         - Docker deployment & Compose orchestration guide
+│   ├── multimodal_rag_guide.md - Multimodal RAG architecture & setup
+│   └── local_engine_guide.md   - Local Ollama setup guide
+│
+├── .agents/                    - AI session context and prompt templates
+│   ├── README.md
+│   ├── context.md              - Paste at start of new AI session
+│   ├── phase_tracker.md        - Current phase status
+│   └── prompts/                - Ready-to-use prompt templates
+│       ├── ingest_helper.md
+│       ├── rag_helper.md
+│       └── debug_helper.md
+│
+├── streamlit_app.py            - Streamlit chat UI with zip upload & ingestion
+├── ekip.bat                    - Windows CMD custom launcher (ekip start)
+├── ekip.ps1                    - Windows PowerShell custom launcher
+├── ekip                        - Unix/Git Bash custom launcher
+├── Dockerfile                  - Production multi-stage Docker container
+├── compose.yaml                - Docker Compose orchestration (ekip-ui, ekip-api)
+├── docker-entrypoint.sh        - POSIX container startup and directory manager
+├── .dockerignore               - Container build context exclusion rules
+├── .env.example                - Environment variable template
+├── pyproject.toml              - Dependencies, console scripts, tool config
+├── README.md                   - Project overview and quick start
+└── .gitignore
+```
+
+---
+
+## 4. Data Flow — How a Query Travels Through the System
 
 ```
 User question (Streamlit UI)
@@ -105,7 +225,7 @@ LangSmith trace (every step)
 
 ---
 
-## 4. Key Invariants
+## 5. Key Invariants
 
 ```
 Invariants
@@ -117,9 +237,7 @@ Invariants
 └── Chunk metadata must always include: source, title, section, chunk_id
 ```
 
----
-
-## 5. Environment Variables Reference
+## 6. Environment Variables Reference
 
 | Variable | Used in | Purpose |
 |----------|---------|---------|
