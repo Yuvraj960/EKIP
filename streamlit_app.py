@@ -9,6 +9,7 @@ Usage:
     # or: uv run streamlit run streamlit_app.py
 """
 
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -16,6 +17,12 @@ import streamlit as st
 
 from app.api.schemas import AnswerResponse, EvidenceStatus
 from app.core.config import settings
+from app.history.storage import (
+    create_session,
+    delete_session,
+    get_session_messages,
+    list_sessions,
+)
 from app.ingestion.archive_manager import clear_all_indexed_data, list_indexed_archives
 from app.ingestion.zip_handler import ingest_zip_archive
 from app.services.orchestrator import handle_query
@@ -41,18 +48,45 @@ def _get_status_badge(status: EvidenceStatus) -> str:
     return ":red[**[INSUFFICIENT EVIDENCE]**]"
 
 
-def _query_backend(question: str, top_k: int) -> AnswerResponse:
+def _load_messages_from_db(session_id: str) -> list[dict[str, Any]]:
+    """Retrieve dialogue turns from SQLite storage for an active session.
+
+    Args:
+        session_id: Session identifier.
+
+    Returns:
+        List of message dictionaries for UI rendering.
+    """
+    records = get_session_messages(session_id)
+    return [
+        {
+            "role": r.role,
+            "content": r.content,
+            "evidence_status": r.evidence_status,
+            "citations": r.citations,
+            "confidence_note": r.confidence_note,
+        }
+        for r in records
+    ]
+
+
+def _query_backend(
+    question: str,
+    top_k: int,
+    session_id: str | None = None,
+) -> AnswerResponse:
     """Send question to FastAPI endpoint or fallback to direct orchestrator call.
 
     Args:
         question: User query string.
         top_k: Chunks retrieval limit.
+        session_id: Optional conversational session identifier.
 
     Returns:
         Validated AnswerResponse model.
     """
     endpoint = f"{API_URL}/ask"
-    payload = {"question": question, "top_k": top_k}
+    payload = {"question": question, "top_k": top_k, "session_id": session_id}
 
     try:
         with httpx.Client(timeout=30.0) as client:
@@ -62,25 +96,43 @@ def _query_backend(question: str, top_k: int) -> AnswerResponse:
     except (httpx.ConnectError, httpx.TimeoutException):
         pass
 
-    return handle_query(question, top_k=top_k)
+    return handle_query(question, top_k=top_k, session_id=session_id)
 
 
 def _render_citations(citations: list[Any]) -> None:
-    """Render expandable citations view for an answer.
+    """Render expandable citations view for an answer with visual proof.
 
     Args:
-        citations: List of Citation schema models.
+        citations: List of Citation schema models or dictionary payloads.
     """
     if not citations:
         return
 
     with st.expander(f"📚 View Sources & Citations ({len(citations)})"):
         for idx, citation in enumerate(citations, start=1):
-            source = getattr(citation, "source", "")
-            section = getattr(citation, "section", "")
-            excerpt = getattr(citation, "passage_excerpt", "")
-            st.markdown(f"**[{idx}] {source}** — *{section}*")
+            if isinstance(citation, dict):
+                source = citation.get("source", "")
+                section = citation.get("section", "")
+                excerpt = citation.get("passage_excerpt", "")
+                img_path = citation.get("image_path")
+                el_type = citation.get("element_type")
+                page = citation.get("page_number")
+            else:
+                source = getattr(citation, "source", "")
+                section = getattr(citation, "section", "")
+                excerpt = getattr(citation, "passage_excerpt", "")
+                img_path = getattr(citation, "image_path", None)
+                el_type = getattr(citation, "element_type", None)
+                page = getattr(citation, "page_number", None)
+
+            badge = f" `[{el_type.upper()}]`" if el_type else ""
+            page_info = f" *(p. {page})*" if page else ""
+            st.markdown(f"**[{idx}] {source}** — *{section}*{page_info}{badge}")
             st.info(f'"{excerpt}"')
+
+            if img_path and Path(img_path).exists():
+                caption = f"Visual Artifact: {source}" + (f" (Page {page})" if page else "")
+                st.image(str(img_path), caption=caption, use_container_width=True)
 
 
 def _render_sidebar_corpus(archives: list[dict[str, Any]]) -> None:
@@ -105,6 +157,46 @@ def _render_sidebar_corpus(archives: list[dict[str, Any]]) -> None:
         st.markdown(f"• **`{name}`** ({chunks} chunks, {docs} docs)")
 
 
+def _render_sidebar_sessions() -> None:
+    """Render conversation session selector, new chat button, and thread management."""
+    st.markdown("---")
+    st.markdown("**💬 Conversations:**")
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        if st.button("➕ New Chat", use_container_width=True):
+            new_sid = create_session()
+            st.session_state["session_id"] = new_sid
+            st.session_state["messages"] = []
+            st.rerun()
+    with col2:
+        if st.button("🗑️", help="Delete active thread", use_container_width=True):
+            active_sid = st.session_state.get("session_id")
+            if active_sid:
+                delete_session(active_sid)
+            sessions = list_sessions()
+            st.session_state["session_id"] = sessions[0].id if sessions else create_session()
+            st.session_state["messages"] = _load_messages_from_db(st.session_state["session_id"])
+            st.rerun()
+
+    sessions = list_sessions()
+    if sessions:
+        opts = {s.id: f"{s.title[:24]} ({s.message_count})" for s in sessions}
+        curr_id = st.session_state.get("session_id", sessions[0].id)
+        curr_idx = list(opts.keys()).index(curr_id) if curr_id in opts else 0
+
+        selected = st.selectbox(
+            "Active Thread",
+            options=list(opts.keys()),
+            index=curr_idx,
+            format_func=lambda sid: opts.get(sid, sid),
+            label_visibility="collapsed",
+        )
+        if selected != st.session_state.get("session_id"):
+            st.session_state["session_id"] = selected
+            st.session_state["messages"] = _load_messages_from_db(selected)
+            st.rerun()
+
+
 def _render_sidebar() -> int:
     """Render sidebar controls and active corpus status.
 
@@ -120,6 +212,7 @@ def _render_sidebar() -> int:
         if st.button("🗑️ Clear Database & Reset", use_container_width=True):
             clear_all_indexed_data()
             st.session_state["ingested"] = False
+            st.session_state["session_id"] = create_session()
             st.session_state["messages"] = []
             st.rerun()
 
@@ -132,6 +225,7 @@ def _render_sidebar() -> int:
         )
         st.markdown("---")
         _render_sidebar_corpus(list_indexed_archives())
+        _render_sidebar_sessions()
 
         st.markdown("---")
         st.markdown("**Active Models & Engines:**")
@@ -166,7 +260,8 @@ def _handle_chat_query(prompt: str, top_k: int) -> None:
 
     with st.chat_message("assistant"):
         with st.spinner("Retrieving evidence across sub-databases and formulating answer..."):
-            response = _query_backend(prompt, top_k=top_k)
+            session_id = st.session_state.get("session_id")
+            response = _query_backend(prompt, top_k=top_k, session_id=session_id)
 
         st.markdown(_get_status_badge(response.evidence_status))
         st.markdown(response.answer)
@@ -231,8 +326,9 @@ def _render_existing_archives_card(archives: list[dict[str, Any]]) -> None:
 
     if st.button("🗑️ Clear Previous Data (Wipe All Sub-Databases)", use_container_width=True):
         clear_all_indexed_data()
+        st.session_state["session_id"] = create_session()
         st.session_state["messages"] = []
-        st.success("All previous vector databases and references have been cleared!")
+        st.success("All previous vector databases and chat histories have been cleared!")
         st.rerun()
 
     st.markdown("---")
@@ -279,8 +375,12 @@ def _render_chat_view() -> None:
 
     top_k = _render_sidebar()
 
-    if "messages" not in st.session_state:
-        st.session_state["messages"] = []
+    if "session_id" not in st.session_state:
+        sessions = list_sessions()
+        st.session_state["session_id"] = sessions[0].id if sessions else create_session()
+
+    if "messages" not in st.session_state or not st.session_state["messages"]:
+        st.session_state["messages"] = _load_messages_from_db(st.session_state["session_id"])
 
     _render_chat_history()
 
