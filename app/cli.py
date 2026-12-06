@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 from app.core.config import settings
+from app.history.storage import list_sessions
 from app.ingestion.archive_manager import clear_all_indexed_data, list_indexed_archives
 from app.ingestion.run_ingest import run_ingestion_pipeline
 from app.ingestion.zip_handler import ingest_zip_archive
@@ -39,6 +40,7 @@ def _ensure_environment() -> None:
 
     Path(settings.uploaded_docs_dir).mkdir(parents=True, exist_ok=True)
     Path(settings.chroma_persist_dir).mkdir(parents=True, exist_ok=True)
+    Path(settings.chat_history_dir).mkdir(parents=True, exist_ok=True)
 
 
 def _run_streamlit(port: int | None = None) -> int:
@@ -162,6 +164,13 @@ def _show_status() -> int:
     print(f"Embedding Model : {settings.embedding_model} ({settings.embedding_engine.value})")
     print(f"Chroma DB Path  : {settings.chroma_persist_dir}")
     print(f"Uploads Path    : {settings.uploaded_docs_dir}")
+    print(f"Chat History    : {settings.chat_history_dir}")
+    print("-" * 60)
+
+    sessions = list_sessions()
+    print(f"Chat Sessions   : {len(sessions)} Active Thread(s)")
+    for s in sessions[:5]:
+        print(f"  - {s.title[:30]:<30} | ID: {s.id:<16} | Msgs: {s.message_count}")
     print("-" * 60)
 
     archives = list_indexed_archives()
@@ -173,7 +182,7 @@ def _show_status() -> int:
             name = arc.get("archive_name") or arc.get("slug")
             chunks = arc.get("chunk_count", 0)
             docs = arc.get("doc_count", 0)
-            print(f"  • {name:<30} | Chunks: {chunks:<4} | Docs: {docs}")
+            print(f"  - {name:<30} | Chunks: {chunks:<4} | Docs: {docs}")
     print("=" * 60)
     return 0
 
@@ -194,7 +203,7 @@ def _run_reset(force: bool = False) -> int:
             return 0
 
     clear_all_indexed_data()
-    print("[EKIP] All vector sub-databases, uploaded files, and manifest references wiped.")
+    print("[EKIP] All vector sub-databases, uploaded files, and chat histories wiped.")
     return 0
 
 
@@ -262,7 +271,19 @@ def _show_manual() -> int:
      Launch the standalone Model Context Protocol (MCP) server over stdio.
      Example: ekip mcp
 
-4. HELP & DOCUMENTATION:
+4. MULTIMODAL & VISION COMMANDS:
+   ekip pull-vision [--model MODEL] [--all]
+     Download recommended local Vision Language Models (qwen2.5-vl:3b, moondream).
+     Example: ekip pull-vision
+     Example: ekip pull-vision --all
+
+5. DOCKER & CONTAINER DEPLOYMENT:
+   docker compose up ekip-ui
+     Launch the Streamlit web assistant in Docker on port 8501.
+   docker compose up -d
+     Launch both Streamlit UI (8501) and FastAPI backend (8000) in background.
+
+6. HELP & DOCUMENTATION:
    ekip help
    ekip manual
      Display this command reference manual on-the-go.
@@ -323,6 +344,14 @@ def _add_test_and_ops_subparsers(subparsers: argparse._SubParsersAction) -> None
     subparsers.add_parser("help", help="Display full on-the-go user manual")
     subparsers.add_parser("manual", help="Display full on-the-go user manual")
 
+    vision_p = subparsers.add_parser("pull-vision", help="Pull local Vision LLMs via Ollama")
+    vision_p.add_argument("--model", type=str, default="qwen2.5-vl:3b", help="Vision model tag")
+    vision_p.add_argument(
+        "--all",
+        action="store_true",
+        help="Pull both primary and fallback models",
+    )
+
 
 def _build_parser() -> argparse.ArgumentParser:
     """Construct argument parser for the EKIP CLI tool.
@@ -376,6 +405,9 @@ def main(args: list[str] | None = None) -> int:
         return _run_reset(force=parsed.force)
     if parsed.subcommand in ("help", "manual"):
         return _show_manual()
+    if parsed.subcommand == "pull-vision":
+        from scripts.pull_vision_models import pull_vision_models
+        return pull_vision_models(model=parsed.model, pull_all=parsed.all)
 
     return _show_manual()
 
