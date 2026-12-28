@@ -34,6 +34,8 @@ class Citation(BaseModel):
         image_path: Optional path to associated diagram or table crop on disk.
         page_number: Optional source page number in document.
         element_type: Optional visual element type (e.g. table, flowchart).
+        retrieval_method: Optional retrieval provenance ('hybrid', 'vector', 'bm25').
+        relevance_score: Optional final relevance/rerank score in [0.0, 1.0].
     """
 
     source: str = Field(description="Filename of the source document.")
@@ -50,6 +52,14 @@ class Citation(BaseModel):
     element_type: str | None = Field(
         default=None,
         description="Type of visual element (e.g. table, flowchart, diagram).",
+    )
+    retrieval_method: str | None = Field(
+        default=None,
+        description="Retrieval stage provenance (hybrid, vector, or bm25).",
+    )
+    relevance_score: float | None = Field(
+        default=None,
+        description="Final calibrated relevance or rerank score.",
     )
 
 

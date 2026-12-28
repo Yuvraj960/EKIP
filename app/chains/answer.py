@@ -17,7 +17,9 @@ from langchain_core.prompts import ChatPromptTemplate
 from langsmith import traceable
 
 from app.api.schemas import AnswerResponse, Citation, EvidenceStatus
+from app.core.errors import PipelineStageError, format_pipeline_fallback
 from app.core.llm import get_chat_llm
+from app.core.logging import get_logger
 from app.core.tracing import (
     META_CITATIONS_COUNT,
     META_EVIDENCE_STATUS,
@@ -34,6 +36,8 @@ from app.history.models import ChatMessageRecord
 from app.history.storage import format_history_for_llm
 from app.retrieval.context import extract_citations, format_context
 from app.retrieval.retriever import retrieve_chunks
+
+logger = get_logger(__name__)
 
 RAG_SYSTEM_PROMPT: str = (
     "You are an AI assistant for the Engineering Knowledge Intelligence Platform (EKIP).\n"
@@ -134,7 +138,7 @@ def _enrich_citations(
     citations: list[Citation],
     chunks: list[Document],
 ) -> list[Citation]:
-    """Map visual metadata (image_path, page, element_type) from chunks to citations.
+    """Map visual and retrieval provenance metadata from chunks to citations.
 
     Args:
         citations: List of Citation models to enrich.
@@ -147,13 +151,41 @@ def _enrich_citations(
         (c.metadata.get("source"), c.metadata.get("section")): c.metadata
         for c in chunks
     }
+    source_fallback = {c.metadata.get("source"): c.metadata for c in chunks}
     for cit in citations:
-        meta = chunk_map.get((cit.source, cit.section))
+        meta = chunk_map.get((cit.source, cit.section)) or source_fallback.get(cit.source)
         if meta:
             cit.image_path = cit.image_path or meta.get("image_path")
             cit.page_number = cit.page_number or meta.get("page_number")
             cit.element_type = cit.element_type or meta.get("element_type")
+            cit.retrieval_method = cit.retrieval_method or meta.get("retrieval_method")
+            if cit.relevance_score is None:
+                raw_score = meta.get("rerank_score")
+                if raw_score is None:
+                    raw_score = meta.get("score")
+                if raw_score is not None:
+                    cit.relevance_score = round(float(raw_score), 4)
     return citations
+
+
+def _build_stage_fallback_response(stage: str, exc: Exception) -> AnswerResponse:
+    """Create a fail-fast diagnostic AnswerResponse identifying the failing stage.
+
+    Args:
+        stage: Name of the RAG stage where the failure occurred.
+        exc: Raised exception instance.
+
+    Returns:
+        Validated AnswerResponse with INSUFFICIENT status and diagnostic note.
+    """
+    fallback_msg = format_pipeline_fallback(stage, exc)
+    logger.error(f"[Stage: {stage}] Halting without retries: {exc}")
+    return AnswerResponse(
+        answer=fallback_msg,
+        citations=[],
+        evidence_status=EvidenceStatus.INSUFFICIENT,
+        confidence_note=f"Pipeline halted at stage '{stage}' ({type(exc).__name__}).",
+    )
 
 
 @traceable(
@@ -195,13 +227,19 @@ def answer_question(
         )
 
     search_query = retrieval_query.strip() if retrieval_query else clean_query
-    chunks = retrieve_chunks(search_query, top_k=top_k, min_score=min_score, store=store)
+    try:
+        chunks = retrieve_chunks(search_query, top_k=top_k, min_score=min_score, store=store)
+    except PipelineStageError as exc:
+        return _build_stage_fallback_response(exc.stage, exc)
+    except Exception as exc:
+        return _build_stage_fallback_response("Document Retrieval", exc)
+
     if not chunks:
         return AnswerResponse(
             answer=INSUFFICIENT_ANSWER_FALLBACK,
             citations=[],
             evidence_status=EvidenceStatus.INSUFFICIENT,
-            confidence_note="No document chunks passed similarity threshold.",
+            confidence_note="No document chunks passed retrieval relevance threshold.",
         )
 
     context_str = format_context(chunks)
@@ -209,12 +247,15 @@ def answer_question(
     history_str = format_history_for_llm(history) if history else ""
     chain = _build_rag_chain(model, has_history=bool(history_str.strip()))
 
-    raw_response = _invoke_rag_llm(chain, context_str, clean_query, chat_history=history_str)
-    response = (
-        raw_response
-        if isinstance(raw_response, AnswerResponse)
-        else AnswerResponse.model_validate(raw_response)
-    )
+    try:
+        raw_response = _invoke_rag_llm(chain, context_str, clean_query, chat_history=history_str)
+        response = (
+            raw_response
+            if isinstance(raw_response, AnswerResponse)
+            else AnswerResponse.model_validate(raw_response)
+        )
+    except Exception as exc:
+        return _build_stage_fallback_response("Answer Synthesis (LLM)", exc)
 
     if not response.citations and response.evidence_status != EvidenceStatus.INSUFFICIENT:
         response.citations = extract_citations(chunks)
