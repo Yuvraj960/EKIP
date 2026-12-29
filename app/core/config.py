@@ -23,6 +23,23 @@ class EngineType(StrEnum):
     LOCAL = "LOCAL"
 
 
+class ChunkingStrategy(StrEnum):
+    """Document chunking strategy for ingestion."""
+
+    HYBRID = "HYBRID"
+    DOCUMENT_AWARE = "DOCUMENT_AWARE"
+    SEMANTIC = "SEMANTIC"
+    RECURSIVE = "RECURSIVE"
+
+
+class RerankerBackend(StrEnum):
+    """Cross-encoder reranker runtime backend."""
+
+    FLASHRANK = "FLASHRANK"
+    CROSS_ENCODER = "CROSS_ENCODER"
+    NONE = "NONE"
+
+
 def _resolve_api_key(data: dict[str, Any]) -> str:
     """Extract primary or fallback API key from settings data."""
     gemini_key = data.get("gemini_api_key") or data.get("GEMINI_API_KEY")
@@ -83,6 +100,21 @@ class Settings(BaseSettings):
         chat_history_db_filename: Filename for the SQLite conversation database.
         chat_history_max_turns: Maximum recent conversation turns provided for context.
         enable_query_rewriter: Whether to condense follow-up queries for retrieval.
+        chunking_strategy: Chunking mode (HYBRID, DOCUMENT_AWARE, SEMANTIC, RECURSIVE).
+        semantic_breakpoint_percentile: Cosine distance percentile for semantic splits.
+        min_chunk_size: Minimum character size before merging tiny orphan fragments.
+        prepend_section_context: Whether to prepend document/section header context.
+        enable_hybrid_search: Whether to combine BM25 lexical search with vector search.
+        hybrid_vector_weight: RRF weight applied to dense vector search rankings.
+        hybrid_bm25_weight: RRF weight applied to BM25 lexical search rankings.
+        hybrid_rrf_k: Smoothing constant k in Reciprocal Rank Fusion formula.
+        retrieval_candidate_multiplier: Over-fetch factor for stage-1 candidate pool.
+        retrieval_vector_floor: Relaxed vector similarity floor when reranker is active.
+        enable_reranker: Whether to execute second-stage cross-encoder reranking.
+        reranker_backend: Cross-encoder runtime backend (FLASHRANK, CROSS_ENCODER, NONE).
+        reranker_model: Model identifier for the cross-encoder reranker.
+        reranker_min_score: Minimum calibrated reranker relevance score (0.0 to 1.0).
+        reranker_cache_dir: Local directory where ONNX reranker weights are cached.
     """
 
     model_config = SettingsConfigDict(
@@ -125,6 +157,24 @@ class Settings(BaseSettings):
     chat_history_max_turns: int = 5
     enable_query_rewriter: bool = True
 
+    chunking_strategy: ChunkingStrategy = ChunkingStrategy.HYBRID
+    semantic_breakpoint_percentile: float = 90.0
+    min_chunk_size: int = 120
+    prepend_section_context: bool = True
+
+    enable_hybrid_search: bool = True
+    hybrid_vector_weight: float = 0.6
+    hybrid_bm25_weight: float = 0.4
+    hybrid_rrf_k: int = 60
+    retrieval_candidate_multiplier: int = 4
+    retrieval_vector_floor: float = 0.20
+
+    enable_reranker: bool = True
+    reranker_backend: RerankerBackend = RerankerBackend.FLASHRANK
+    reranker_model: str = "ms-marco-MiniLM-L-12-v2"
+    reranker_min_score: float = 0.15
+    reranker_cache_dir: str = "./data/models/reranker"
+
     @model_validator(mode="before")
     @classmethod
     def _harmonize_settings(cls, data: Any) -> Any:
@@ -159,6 +209,11 @@ class Settings(BaseSettings):
 
         v_model = _resolve_model(data, "vision_model", "vision_model", "gemini-3.1-flash-lite")
         data["vision_model"] = v_model
+
+        if "chunking_strategy" in data and isinstance(data["chunking_strategy"], str):
+            data["chunking_strategy"] = data["chunking_strategy"].strip().upper()
+        if "reranker_backend" in data and isinstance(data["reranker_backend"], str):
+            data["reranker_backend"] = data["reranker_backend"].strip().upper()
 
         return data
 
