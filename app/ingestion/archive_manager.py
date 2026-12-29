@@ -18,6 +18,7 @@ from typing import Any
 
 from app.core.config import settings
 from app.history.storage import clear_all_chat_history
+from app.retrieval.bm25_store import clear_bm25_cache
 
 MANIFEST_FILENAME: str = "manifest.json"
 CHROMA_SQLITE_FILE: str = "chroma.sqlite3"
@@ -195,6 +196,7 @@ def clear_all_indexed_data(
         shutil.rmtree(docs_root, ignore_errors=True)
     docs_root.mkdir(parents=True, exist_ok=True)
 
+    clear_bm25_cache()
     clear_all_chat_history()
 
 
@@ -233,4 +235,5 @@ def delete_archive_data(
         save_manifest(manifest, chroma_root)
         deleted = True
 
+    clear_bm25_cache()
     return deleted
