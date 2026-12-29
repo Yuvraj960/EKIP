@@ -10,6 +10,8 @@ Usage:
     print(f"Indexed {count} chunks.")
 """
 
+from pathlib import Path
+
 from langchain_community.vectorstores import Chroma
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -18,6 +20,8 @@ from langchain_ollama import OllamaEmbeddings
 from langsmith import traceable
 
 from app.core.config import EngineType, settings
+from app.core.errors import PipelineStageError, classify_error_remediation
+from app.core.logging import get_logger
 from app.core.tracing import (
     META_CHUNKS_COUNT,
     META_MODULE,
@@ -27,6 +31,9 @@ from app.core.tracing import (
     add_trace_metadata,
     add_trace_tags,
 )
+from app.retrieval.bm25_store import index_bm25_documents
+
+logger = get_logger(__name__)
 
 
 def get_embedding_model(model: str | None = None) -> Embeddings:
@@ -104,15 +111,20 @@ def delete_existing_source(store: Chroma, source: str) -> int:
 def index_documents(
     chunks: list[Document],
     store: Chroma | None = None,
+    bm25_persist_dir: Path | None = None,
 ) -> int:
-    """Embed chunks and store them in ChromaDB with re-indexing deduplication.
+    """Embed chunks into ChromaDB and synchronize the paired BM25 lexical index.
 
     Args:
         chunks: List of chunk Document objects with metadata.
         store: Optional Chroma vector store instance.
+        bm25_persist_dir: Optional directory for persisting `bm25_index.json`.
 
     Returns:
         Number of chunks successfully indexed.
+
+    Raises:
+        PipelineStageError: Immediately on vector indexing failure without blind retries.
     """
     if not chunks:
         return 0
@@ -130,16 +142,31 @@ def index_documents(
     ids = [c.metadata.get("chunk_id") for c in chunks]
     has_valid_ids = all(ids) and len(ids) == len(set(ids))
 
-    if has_valid_ids:
-        vector_store.add_documents(chunks, ids=ids)  # type: ignore[arg-type]
-    else:
-        vector_store.add_documents(chunks)
+    try:
+        if has_valid_ids:
+            vector_store.add_documents(chunks, ids=ids)  # type: ignore[arg-type]
+        else:
+            vector_store.add_documents(chunks)
+    except Exception as exc:
+        remediation = classify_error_remediation(exc)
+        logger.error(f"[Stage: Vector Indexing] Failed to index chunks: {exc}")
+        raise PipelineStageError("Vector Indexing (ChromaDB)", str(exc), remediation) from exc
+
+    if bm25_persist_dir is not None and settings.enable_hybrid_search:
+        try:
+            index_bm25_documents(chunks, persist_dir=bm25_persist_dir)
+        except Exception as exc:
+            logger.warning(
+                f"[Stage: BM25 Indexing] Lexical index sync failed ({exc}); "
+                "vector index remains intact."
+            )
 
     add_trace_tags([f"indexed:{len(chunks)}"])
     add_trace_metadata(
         {
             META_CHUNKS_COUNT: len(chunks),
             "sources": list(sources),
+            "bm25_synced": bm25_persist_dir is not None and settings.enable_hybrid_search,
         }
     )
     return len(chunks)

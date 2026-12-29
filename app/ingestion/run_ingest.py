@@ -94,7 +94,8 @@ def run_ingestion_pipeline(
         if (persist_dir or collection_name)
         else None
     )
-    indexed_count = index_documents(all_chunks, store=store)
+    bm25_dir = Path(persist_dir) if persist_dir else Path(settings.chroma_persist_dir)
+    indexed_count = index_documents(all_chunks, store=store, bm25_persist_dir=bm25_dir)
 
     add_trace_tags([f"docs:{len(docs)}", f"chunks:{indexed_count}"])
     add_trace_metadata(
