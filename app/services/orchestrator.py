@@ -18,6 +18,8 @@ from app.chains.answer import answer_question
 from app.chains.classify import classify_query
 from app.chains.condense import condense_query
 from app.core.config import settings
+from app.core.errors import PipelineStageError, format_pipeline_fallback
+from app.core.logging import get_logger
 from app.core.tracing import (
     META_CITATIONS_COUNT,
     META_EVIDENCE_STATUS,
@@ -35,6 +37,8 @@ from app.history.models import ChatMessageRecord
 from app.history.storage import add_chat_message, get_session_messages
 from app.retrieval.context import extract_citations
 from app.retrieval.retriever import retrieve_chunks
+
+logger = get_logger(__name__)
 
 AGENT_CONFIDENCE_NOTE: str = (
     "This is a draft produced by the agent. Please review before use."
@@ -75,7 +79,23 @@ def _handle_action_request(
         AnswerResponse with agent output, citations, and validated evidence status.
     """
     search_query = retrieval_query or clean_query
-    supporting_chunks = retrieve_chunks(search_query, top_k=top_k or 3)
+    try:
+        supporting_chunks = retrieve_chunks(search_query, top_k=top_k or 3)
+    except PipelineStageError as exc:
+        return AnswerResponse(
+            answer=format_pipeline_fallback(exc.stage, exc),
+            citations=[],
+            evidence_status=EvidenceStatus.INSUFFICIENT,
+            confidence_note=f"Action pre-flight halted at stage '{exc.stage}'.",
+        )
+    except Exception as exc:
+        return AnswerResponse(
+            answer=format_pipeline_fallback("Action Pre-Flight Retrieval", exc),
+            citations=[],
+            evidence_status=EvidenceStatus.INSUFFICIENT,
+            confidence_note="Action pre-flight retrieval encountered an unexpected error.",
+        )
+
     if not supporting_chunks:
         return AnswerResponse(
             answer=NO_ACTION_EVIDENCE_ANSWER,
@@ -84,7 +104,18 @@ def _handle_action_request(
             confidence_note=NO_ACTION_EVIDENCE_NOTE,
         )
 
-    agent_output = run_agent(clean_query, history=history) if history else run_agent(clean_query)
+    try:
+        agent_output = (
+            run_agent(clean_query, history=history) if history else run_agent(clean_query)
+        )
+    except Exception as exc:
+        logger.error(f"[Stage: Bounded Agent] Execution failed: {exc}")
+        return AnswerResponse(
+            answer=format_pipeline_fallback("Bounded Action Agent", exc),
+            citations=[],
+            evidence_status=EvidenceStatus.INSUFFICIENT,
+            confidence_note="Bounded agent halted without retrying.",
+        )
     output_lower = agent_output.lower()
     is_missing = any(phrase in output_lower for phrase in REFUSAL_PHRASES)
 
@@ -159,7 +190,16 @@ def handle_query(
         history = get_session_messages(session_id, limit=settings.chat_history_max_turns * 2)
 
     search_query = condense_query(clean_query, history) if history else clean_query
-    query_type = classify_query(search_query)
+    try:
+        query_type = classify_query(search_query)
+    except Exception as exc:
+        logger.error(f"[Stage: Query Classification] Failed: {exc}")
+        return AnswerResponse(
+            answer=format_pipeline_fallback("Query Classification", exc),
+            citations=[],
+            evidence_status=EvidenceStatus.INSUFFICIENT,
+            confidence_note="Orchestrator halted at query classification stage.",
+        )
     add_trace_tags([f"query_type:{query_type.value}"])
     add_trace_metadata({META_QUERY_TYPE: query_type.value})
 
