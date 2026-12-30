@@ -115,6 +115,10 @@ def extract_citations(
             continue
         seen.add(dedup_key)
 
+        score_val = chunk.metadata.get("rerank_score")
+        if score_val is None:
+            score_val = chunk.metadata.get("score")
+
         citations.append(
             Citation(
                 source=source,
@@ -123,6 +127,8 @@ def extract_citations(
                 image_path=chunk.metadata.get("image_path"),
                 page_number=chunk.metadata.get("page_number"),
                 element_type=chunk.metadata.get("element_type"),
+                retrieval_method=chunk.metadata.get("retrieval_method"),
+                relevance_score=round(float(score_val), 4) if score_val is not None else None,
             )
         )
 
