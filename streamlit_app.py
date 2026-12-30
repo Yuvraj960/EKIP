@@ -17,6 +17,7 @@ import streamlit as st
 
 from app.api.schemas import AnswerResponse, EvidenceStatus
 from app.core.config import settings
+from app.core.errors import PipelineStageError, format_pipeline_fallback
 from app.history.storage import (
     create_session,
     delete_session,
@@ -99,8 +100,38 @@ def _query_backend(
     return handle_query(question, top_k=top_k, session_id=session_id)
 
 
+def _format_provenance_tag(method: str | None, score: float | None) -> str:
+    """Build a compact retrieval provenance badge string for citation headers.
+
+    Args:
+        method: Retrieval modality label ('hybrid', 'vector', or 'bm25').
+        score: Final calibrated relevance/rerank score.
+
+    Returns:
+        Formatted markdown badge suffix (empty string if neither present).
+    """
+    method_labels = {
+        "hybrid": "Hybrid (Vec+BM25)",
+        "vector": "Vector",
+        "bm25": "BM25",
+    }
+    parts: list[str] = []
+    if method:
+        parts.append(method_labels.get(method, method))
+    if score is not None:
+        parts.append(f"Score: {float(score):.2f}")
+    return f" `{' • '.join(parts)}`" if parts else ""
+
+
+def _citation_field(citation: Any, key: str, default: Any = None) -> Any:
+    """Safely extract a field from a Citation Pydantic model or dictionary."""
+    if isinstance(citation, dict):
+        return citation.get(key, default)
+    return getattr(citation, key, default)
+
+
 def _render_citations(citations: list[Any]) -> None:
-    """Render expandable citations view for an answer with visual proof.
+    """Render expandable citations view for an answer with visual & retrieval proof.
 
     Args:
         citations: List of Citation schema models or dictionary payloads.
@@ -110,24 +141,20 @@ def _render_citations(citations: list[Any]) -> None:
 
     with st.expander(f"📚 View Sources & Citations ({len(citations)})"):
         for idx, citation in enumerate(citations, start=1):
-            if isinstance(citation, dict):
-                source = citation.get("source", "")
-                section = citation.get("section", "")
-                excerpt = citation.get("passage_excerpt", "")
-                img_path = citation.get("image_path")
-                el_type = citation.get("element_type")
-                page = citation.get("page_number")
-            else:
-                source = getattr(citation, "source", "")
-                section = getattr(citation, "section", "")
-                excerpt = getattr(citation, "passage_excerpt", "")
-                img_path = getattr(citation, "image_path", None)
-                el_type = getattr(citation, "element_type", None)
-                page = getattr(citation, "page_number", None)
+            source = _citation_field(citation, "source", "")
+            section = _citation_field(citation, "section", "")
+            excerpt = _citation_field(citation, "passage_excerpt", "")
+            img_path = _citation_field(citation, "image_path")
+            el_type = _citation_field(citation, "element_type")
+            page = _citation_field(citation, "page_number")
+            prov = _format_provenance_tag(
+                _citation_field(citation, "retrieval_method"),
+                _citation_field(citation, "relevance_score"),
+            )
 
             badge = f" `[{el_type.upper()}]`" if el_type else ""
             page_info = f" *(p. {page})*" if page else ""
-            st.markdown(f"**[{idx}] {source}** — *{section}*{page_info}{badge}")
+            st.markdown(f"**[{idx}] {source}** — *{section}*{page_info}{badge}{prov}")
             st.info(f'"{excerpt}"')
 
             if img_path and Path(img_path).exists():
@@ -231,6 +258,16 @@ def _render_sidebar() -> int:
         st.markdown("**Active Models & Engines:**")
         st.caption(f"LLM: `{settings.inference_model}` ({settings.inference_engine.value})")
         st.caption(f"Embeddings: `{settings.embedding_model}` ({settings.embedding_engine.value})")
+        st.markdown("**Production RAG Pipeline:**")
+        st.caption(f"Chunking: `{settings.chunking_strategy.value}`")
+        hybrid_txt = "BM25 + Vector (RRF)" if settings.enable_hybrid_search else "Vector Only"
+        st.caption(f"Retrieval: `{hybrid_txt}`")
+        rerank_txt = (
+            f"{settings.reranker_model} ({settings.reranker_backend.value})"
+            if settings.enable_reranker
+            else "Disabled"
+        )
+        st.caption(f"Reranker: `{rerank_txt}`")
     return top_k
 
 
@@ -259,9 +296,24 @@ def _handle_chat_query(prompt: str, top_k: int) -> None:
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        with st.spinner("Retrieving evidence across sub-databases and formulating answer..."):
+        with st.spinner("Running Hybrid Search, Cross-Encoder Reranking & Synthesis..."):
             session_id = st.session_state.get("session_id")
-            response = _query_backend(prompt, top_k=top_k, session_id=session_id)
+            try:
+                response = _query_backend(prompt, top_k=top_k, session_id=session_id)
+            except PipelineStageError as err:
+                response = AnswerResponse(
+                    answer=format_pipeline_fallback(err.stage, err),
+                    citations=[],
+                    evidence_status=EvidenceStatus.INSUFFICIENT,
+                    confidence_note=f"Pipeline halted at stage '{err.stage}'.",
+                )
+            except Exception as err:
+                response = AnswerResponse(
+                    answer=format_pipeline_fallback("Query Execution", err),
+                    citations=[],
+                    evidence_status=EvidenceStatus.INSUFFICIENT,
+                    confidence_note=f"Unexpected error ({type(err).__name__}).",
+                )
 
         st.markdown(_get_status_badge(response.evidence_status))
         st.markdown(response.answer)
@@ -288,15 +340,21 @@ def _process_zip_upload(uploaded_file: Any, clear_previous: bool) -> None:
         clear_previous: Whether to clear prior archives before ingestion.
     """
     file_bytes = uploaded_file.getvalue()
-    with st.spinner(f"Indexing into sub-database '{uploaded_file.name}' in ChromaDB..."):
+    with st.spinner(f"Indexing into sub-database '{uploaded_file.name}' (Vector + BM25)..."):
         try:
             doc_count, chunk_count, slug = ingest_zip_archive(
                 file_bytes,
                 archive_name=uploaded_file.name,
                 clear_previous=clear_previous,
             )
+        except PipelineStageError as err:
+            st.error(format_pipeline_fallback(err.stage, err))
+            return
         except ValueError as err:
-            st.error(f"Archive error: {err}")
+            st.error(format_pipeline_fallback("Archive Extraction", err))
+            return
+        except Exception as err:
+            st.error(format_pipeline_fallback("Document Ingestion", err))
             return
 
     if chunk_count > 0:
