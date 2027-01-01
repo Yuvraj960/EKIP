@@ -1,18 +1,20 @@
 [project]
 name = "ekip"
-version = "4.0.0"
+version = "5.0.0"
 description = "Engineering Knowledge Intelligence Platform — an AI assistant that answers developer questions from indexed engineering documents."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 
 # ============================================================
-# DEPENDENCIES
+# DEPENDENCIES (grouped by phase they are first needed)
 # ============================================================
 dependencies = [
+    # --- Phase 1: Core infrastructure ---
     "pydantic>=2.6",              # Data validation and typed models
     "pydantic-settings>=2.2",     # Load settings from .env files
     "python-dotenv>=1.0",         # Load .env into environment
+    # --- Phase 2: Document ingestion ---
     "langchain>=0.2",             # LangChain core (chains, runnables, loaders)
     "langchain-community>=0.2",   # Community loaders (PDF, HTML, etc.)
     "langchain-google-genai>=1.0",# Google Gemini integration for LangChain
@@ -22,13 +24,22 @@ dependencies = [
     "pymupdf>=1.24.0",            # Fast C-accelerated PDF visual & table extraction
     "unstructured>=0.14",         # HTML and mixed-format document parsing
     "docx2txt>=0.8",              # Word .docx document parsing
+    # --- Phase 3: RAG answers ---
     "langchain-core>=0.2",        # LCEL Runnables and prompt templates
+    # --- Phase 4: API + UI ---
     "fastapi>=0.111",             # REST API framework
     "uvicorn[standard]>=0.29",    # ASGI server for FastAPI
     "streamlit>=1.35",            # Simple chat UI
+    # --- Phase 5: Agent ---
+    # (No new packages needed — uses langchain agent tools)
+    # --- Phase 6: MCP ---
     "mcp>=1.0",                   # Model Context Protocol SDK
+    # --- Phase 7: Evaluation & Observability ---
     "langsmith>=0.1",             # Tracing, evaluation, and monitoring
     "deepagents>=0.7.34",
+    # --- Phase 13: Production RAG (Hybrid Search & Reranking) ---
+    "rank-bm25>=0.2.2",           # Pure-Python BM25Okapi lexical retrieval
+    "flashrank>=0.2.10",          # Lightweight ONNX CPU cross-encoder reranker
 ]
 
 [project.optional-dependencies]
@@ -39,6 +50,9 @@ dev = [
     "httpx>=0.27",                # Async HTTP client (for testing FastAPI)
     "ruff>=0.4",                  # Fast linter + formatter
     "mypy>=1.10",                 # Static type checker
+]
+gpu-rerank = [
+    "sentence-transformers>=3.0", # Optional PyTorch/CUDA HuggingFace cross-encoders
 ]
 
 [project.scripts]
