@@ -1,9 +1,10 @@
 # Engineering Knowledge Intelligence Platform (EKIP)
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/pytest-147%20passed%20(100%25)-brightgreen.svg)](tests/unit/)
+[![Tests](https://img.shields.io/badge/pytest-170%20passed%20(100%25)-brightgreen.svg)](tests/unit/)
 [![Linter](https://img.shields.io/badge/ruff-passed-brightgreen.svg)](https://github.com/astral-sh/ruff)
 [![Type Checker](https://img.shields.io/badge/mypy-passed%20(0%20errors)-brightgreen.svg)](https://mypy-lang.org/)
+[![Production RAG](https://img.shields.io/badge/RAG-Hybrid%20BM25%2BVector%20%2B%20Reranker-brightgreen.svg)](docs/production_rag_guide.md)
 [![Multimodal](https://img.shields.io/badge/multimodal-PyMuPDF%20%2B%20VLM-success.svg)](docs/multimodal_rag_guide.md)
 [![Protocol](https://img.shields.io/badge/MCP-Model%20Context%20Protocol-orange.svg)](https://modelcontextprotocol.io/)
 [![Tracing](https://img.shields.io/badge/observability-LangSmith%20Traced-purple.svg)](https://smith.langchain.com/)
@@ -16,7 +17,8 @@
 
 ## Key Highlights & Capabilities
 
-- **100% Citation Grounding**: Every answer is strictly grounded in retrieved engineering documentation, providing the source document name, section heading, and exact passage excerpt.
+- **Production 3-Stage RAG Pipeline**: Combines **Document-Aware & Semantic Chunking** (preserving Markdown headers, code fences, tables, JSON/YAML), **Hybrid Search** (engineering-aware BM25Okapi + ChromaDB Vector fused via Weighted Reciprocal Rank Fusion), and **Local ONNX Cross-Encoder Reranking** (`FlashRank` `ms-marco-MiniLM-L-12-v2`, 0 MB VRAM) with per-citation retrieval provenance and fail-fast stage diagnostics.
+- **100% Citation Grounding**: Every answer is strictly grounded in retrieved engineering documentation, providing the source document name, section heading, retrieval score provenance, and exact passage excerpt.
 - **Contextual Multi-Turn Memory & Query Condensing**: Follow-up questions, cross-questions, and pronoun references (*"What is the timeout for this?"*, *"Explain step 2"*) are resolved into standalone technical search queries before cross-archive retrieval. Multiple conversation threads are persisted in an isolated SQLite database (`data/chat_history/`) and can be resumed at any time.
 - **Multimodal Engineering Intelligence**: Natively understands architecture schematics, flowcharts, sequence diagrams, and complex tables. Vision-Language Models (Gemini Flash or local Qwen2.5-VL 3B) synthesize structured Markdown into ChromaDB, rendering inline visual crops with citations directly in the UI.
 - **Zero Hallucination Tolerance**: Dynamic evidence grading categorizes confidence into `SUFFICIENT`, `PARTIAL`, or `INSUFFICIENT`. When documentation is absent, EKIP honestly admits missing evidence.
@@ -164,6 +166,7 @@ EKIP comes with a built-in unified command-line dispatcher:
 | `ekip eval` | Direct shortcut to run 24-case evaluation benchmark | `ekip eval` |
 | `ekip mcp` | Launch standalone Model Context Protocol (MCP) server | `ekip mcp` |
 | `ekip pull-vision` | Download recommended local Vision Language Models | `ekip pull-vision --all` |
+| `ekip pull-reranker` | Pre-download local ONNX cross-encoder reranker (~22–34 MB) | `ekip pull-reranker` |
 | `ekip help` / `manual` | Display on-the-go terminal command usage manual | `ekip manual` |
 
 *Executable directly via `ekip <command>`, `.\ekip <command>`, or `uv run ekip <command>`.*
@@ -177,6 +180,7 @@ For detailed operational guides, architecture specifications, and security polic
 | Documentation Guide | Focus Area |
 |---|---|
 | 📐 [**System Architecture**](docs/architecture.md) | Architectural topology, component decoupling, data flow, and threat mitigations. |
+| 🚀 [**Production RAG Engineering Guide**](docs/production_rag_guide.md) | Semantic/Document-Aware Chunking, Hybrid BM25+Vector RRF Search, ONNX Cross-Encoder Reranking, and fail-fast diagnostics. |
 | 👁️ [**Multimodal RAG Engineering Guide**](docs/multimodal_rag_guide.md) | PyMuPDF extraction, VLM synthesis, Qwen2.5-VL setup, and visual provenance citations. |
 | 🧪 [**Run & Manual Testing Guide**](docs/manual_testing_and_run_guide.md) | Step-by-step test guide covering every feature and the pre-shipping sign-off checklist. |
 | 📦 [**Document Ingestion & Multi-Archive Storage**](docs/ingestion_guide.md) | 10 supported formats, heading-aware chunking, sub-database partitioning, and manifest tracking. |
@@ -192,7 +196,7 @@ For detailed operational guides, architecture specifications, and security polic
 With the custom command suite, testing and verifying the codebase is effortless:
 
 ```bash
-# Run all 147 isolated unit tests
+# Run all 170 isolated unit tests
 ekip test
 
 # Run Ruff code style checks
@@ -209,8 +213,8 @@ ekip eval
 ```
 
 ### Verified Benchmark Performance:
-- **Unit Test Coverage**: **147 / 147 tests passing** (`100%`)
-- **Linter & Type Checks**: **0 errors** across all 43 source files
+- **Unit Test Coverage**: **170 / 170 tests passing** (`100%`)
+- **Linter & Type Checks**: **0 errors** across all 47 source files
 - **Overall Benchmark Pass Rate**: **95.8%** (23 / 24 test cases)
 - **Answerable Accuracy**: **100.0%** (12 / 12)
 - **Safety Rejection**: **100.0%** (4 / 4)
