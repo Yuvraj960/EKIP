@@ -88,8 +88,9 @@ ekip/ (project root)
 │   ├── ingestion/              [Document processing pipeline]
 │   │   ├── __init__.py
 │   │   ├── loaders.py          - Multi-format document loaders (.md, .pdf, .docx, .csv, .tsv, .html, .txt, .json, .yaml, .rst)
-│   │   ├── chunker.py          - Split documents into chunks with metadata
-│   │   ├── indexer.py          - Embed chunks and store in ChromaDB
+│   │   ├── chunker.py          - Document-aware & hybrid semantic splitter
+│   │   ├── semantic_chunker.py - Sentence-window cosine-distance breakpoint splitter
+│   │   ├── indexer.py          - Dual ChromaDB vector + BM25 lexical indexer
 │   │   ├── run_ingest.py       - CLI entry point for folder ingestion
 │   │   └── zip_handler.py      - Safe zip archive extraction & auto-ingestion
 │   │
@@ -105,10 +106,13 @@ ekip/ (project root)
 │   │   ├── models.py           - ChatMessageRecord and ChatSessionRecord models
 │   │   └── storage.py          - SQLite conversations database repository (data/chat_history/)
 │   │
-│   ├── retrieval/              [Fetch relevant chunks for a query]
+│   ├── retrieval/              [Production 3-stage retrieval]
 │   │   ├── __init__.py
-│   │   ├── retriever.py        - Query ChromaDB, return ranked chunks
-│   │   └── context.py          - Format chunks into context string with citations
+│   │   ├── bm25_store.py       - Per-archive JSON BM25Okapi store with Lucene IDF
+│   │   ├── hybrid.py           - Weighted Reciprocal Rank Fusion (RRF) engine
+│   │   ├── reranker.py         - ONNX FlashRank & optional CrossEncoder reranker
+│   │   ├── retriever.py        - 3-stage Vector + BM25 -> RRF -> Rerank orchestrator
+│   │   └── context.py          - Format chunks into context string with provenance citations
 │   │
 │   ├── chains/                 [LCEL pipelines]
 │   │   ├── __init__.py
@@ -167,6 +171,7 @@ ekip/ (project root)
 │       ├── rag_helper.md
 │       └── debug_helper.md
 │
+├── GEMINI.md                   - Rules for AI assistance on this project
 ├── streamlit_app.py            - Streamlit chat UI with zip upload & ingestion
 ├── ekip.bat                    - Windows CMD custom launcher (ekip start)
 ├── ekip.ps1                    - Windows PowerShell custom launcher
@@ -176,9 +181,9 @@ ekip/ (project root)
 ├── docker-entrypoint.sh        - POSIX container startup and directory manager
 ├── .dockerignore               - Container build context exclusion rules
 ├── .env.example                - Environment variable template
+├── .gitignore
 ├── pyproject.toml              - Dependencies, console scripts, tool config
-├── README.md                   - Project overview and quick start
-└── .gitignore
+└── README.md                   - Project overview and quick start
 ```
 
 ---
@@ -236,6 +241,8 @@ Invariants
 ├── No writes to external systems without explicit user approval
 └── Chunk metadata must always include: source, title, section, chunk_id
 ```
+
+---
 
 ## 6. Environment Variables Reference
 
