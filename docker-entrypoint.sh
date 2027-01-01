@@ -9,6 +9,7 @@ set -e
 mkdir -p /app/data/chroma_db
 mkdir -p /app/data/uploaded_docs
 mkdir -p /app/data/chat_history
+mkdir -p /app/data/models/reranker
 
 # If .env does not exist, initialize from template
 if [ ! -f /app/.env ] && [ -f /app/.env.example ]; then

@@ -48,7 +48,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Prepare data directories and permissions
 RUN chmod +x /app/docker-entrypoint.sh \
-    && mkdir -p /app/data/chroma_db /app/data/uploaded_docs /app/data/chat_history
+    && mkdir -p /app/data/chroma_db /app/data/uploaded_docs /app/data/chat_history /app/data/models/reranker
 
 # Setup non-root user for security
 RUN useradd -m -u 1000 -s /bin/bash ekip \
