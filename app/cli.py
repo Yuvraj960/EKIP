@@ -41,6 +41,7 @@ def _ensure_environment() -> None:
     Path(settings.uploaded_docs_dir).mkdir(parents=True, exist_ok=True)
     Path(settings.chroma_persist_dir).mkdir(parents=True, exist_ok=True)
     Path(settings.chat_history_dir).mkdir(parents=True, exist_ok=True)
+    Path(settings.reranker_cache_dir).mkdir(parents=True, exist_ok=True)
 
 
 def _run_streamlit(port: int | None = None) -> int:
@@ -162,6 +163,19 @@ def _show_status() -> int:
     print("=" * 60)
     print(f"Inference Model : {settings.inference_model} ({settings.inference_engine.value})")
     print(f"Embedding Model : {settings.embedding_model} ({settings.embedding_engine.value})")
+    print(f"Chunking Mode   : {settings.chunking_strategy.value}")
+    hybrid_state = (
+        f"ENABLED (Vec={settings.hybrid_vector_weight}, BM25={settings.hybrid_bm25_weight})"
+        if settings.enable_hybrid_search
+        else "DISABLED"
+    )
+    print(f"Hybrid Search   : {hybrid_state}")
+    rerank_state = (
+        f"{settings.reranker_model} ({settings.reranker_backend.value})"
+        if settings.enable_reranker
+        else "DISABLED"
+    )
+    print(f"Reranker Model  : {rerank_state}")
     print(f"Chroma DB Path  : {settings.chroma_persist_dir}")
     print(f"Uploads Path    : {settings.uploaded_docs_dir}")
     print(f"Chat History    : {settings.chat_history_dir}")
@@ -205,6 +219,33 @@ def _run_reset(force: bool = False) -> int:
     clear_all_indexed_data()
     print("[EKIP] All vector sub-databases, uploaded files, and chat histories wiped.")
     return 0
+
+
+def _pull_reranker_model(model_name: str | None = None) -> int:
+    """Pre-download and cache the local ONNX cross-encoder reranker weights.
+
+    Args:
+        model_name: Optional FlashRank ONNX model identifier override.
+
+    Returns:
+        Exit code (0 for success, 1 on failure).
+    """
+    from app.core.errors import format_pipeline_fallback
+    from app.retrieval.reranker import FlashRankReranker
+
+    target_model = model_name or settings.reranker_model
+    print(
+        f"[EKIP] Warming ONNX Cross-Encoder '{target_model}' "
+        f"into {settings.reranker_cache_dir}..."
+    )
+    try:
+        reranker = FlashRankReranker(model_name=target_model)
+        reranker._get_ranker()
+        print(f"[EKIP] Cross-Encoder '{target_model}' is cached and ready.")
+        return 0
+    except Exception as exc:
+        print(format_pipeline_fallback("Cross-Encoder Download", exc), file=sys.stderr)
+        return 1
 
 
 def _show_manual() -> int:
@@ -271,11 +312,16 @@ def _show_manual() -> int:
      Launch the standalone Model Context Protocol (MCP) server over stdio.
      Example: ekip mcp
 
-4. MULTIMODAL & VISION COMMANDS:
+4. MULTIMODAL, VISION & PRODUCTION RAG MODELS:
    ekip pull-vision [--model MODEL] [--all]
      Download recommended local Vision Language Models (qwen2.5-vl:3b, moondream).
      Example: ekip pull-vision
      Example: ekip pull-vision --all
+
+   ekip pull-reranker [--model MODEL]
+     Pre-download and cache the local ONNX cross-encoder reranker (~34MB).
+     Example: ekip pull-reranker
+     Example: ekip pull-reranker --model ms-marco-TinyBERT-L-2-v2
 
 5. DOCKER & CONTAINER DEPLOYMENT:
    docker compose up ekip-ui
@@ -352,6 +398,17 @@ def _add_test_and_ops_subparsers(subparsers: argparse._SubParsersAction) -> None
         help="Pull both primary and fallback models",
     )
 
+    rerank_p = subparsers.add_parser(
+        "pull-reranker",
+        help="Pre-download local ONNX cross-encoder reranker weights",
+    )
+    rerank_p.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Optional FlashRank ONNX model name (defaults to RERANKER_MODEL)",
+    )
+
 
 def _build_parser() -> argparse.ArgumentParser:
     """Construct argument parser for the EKIP CLI tool.
@@ -408,6 +465,8 @@ def main(args: list[str] | None = None) -> int:
     if parsed.subcommand == "pull-vision":
         from scripts.pull_vision_models import pull_vision_models
         return pull_vision_models(model=parsed.model, pull_all=parsed.all)
+    if parsed.subcommand == "pull-reranker":
+        return _pull_reranker_model(model_name=parsed.model)
 
     return _show_manual()
 
